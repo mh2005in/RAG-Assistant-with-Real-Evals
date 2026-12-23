@@ -10,10 +10,11 @@ order*. This file says *how*, and it is the contract the automation implements.
 
 ## 1. Principles
 
-**Measured, not asserted.** A pipeline stage isn't done until a real eval measures
-it. When a change claims something improved, it cites eval output — never a
-reading of the code. Prefer comparative evals: the new strategy against the
-existing ones, same data, one variable changed.
+**Measured, not asserted.** A claim about how *well* a pipeline stage works isn't
+done until a real eval measures it; what the stage *does* is proven by tests. When a
+change claims something improved, it cites eval output — never a reading of the code.
+Prefer comparative evals: the new strategy against the existing ones, same data, one
+variable changed.
 
 **Automation over reminders.** A check that must happen every time is a hook, not
 a paragraph someone remembers. Prose in [CLAUDE.md](../CLAUDE.md) is reserved for
@@ -67,13 +68,13 @@ Ten steps, in order:
 6. **Eval the stage** if it's a pipeline stage — comparative, reproducible, with
    the result artifact committed. A **new** eval also carries a control arm that
    must score badly, so the metric is shown to be capable of failing (the chunking
-   and retrieval evals predate that rule and have none). Every stage has an eval to join
-   (see the [`eval-runner`](agents/eval-runner.md) table); a new extractor,
+   and retrieval evals predate that rule and have none). Every stage has an eval to
+   join (see the [`eval-runner`](agents/eval-runner.md) table); a new extractor,
    strategy or model becomes another arm of its stage's eval rather than a new
    one. Add a *new* eval only when the stage is being asked a different question,
    and say which question it answers — extraction has two for that reason: one
-   compares ways of reading a single format, the other compares formats. This is the step that most often gets skipped and is the one the project
-   exists for.
+   compares ways of reading a single format, the other compares formats. This is the
+   step that most often gets skipped and is the one the project exists for.
 7. **Update the README in the same change** — endpoint, architecture, dependency,
    env var, or setup change. Shipped work moves out of Roadmap.
 8. **Verify the deploy** with the `deploy-verify` agent if the change touches a
@@ -91,7 +92,7 @@ A requirement is `Done` only when all of these hold. This is the checklist
 
 - [ ] The acceptance criterion in [Requirements.md](Requirements.md) is observably met
 - [ ] Tests cover it, in the right tier (fast/offline by default, `integration` marked)
-- [ ] A pipeline stage has a **real eval** with a committed, regenerable result, and a *new* eval has a control arm that separates from it
+- [ ] A quality claim about a pipeline stage has a **real eval** with a committed, regenerable result, and a *new* eval has a control arm that separates from it
 - [ ] `ruff format`, `ruff check`, `mypy` are clean
 - [ ] The README reflects it, and it's out of Roadmap
 - [ ] The plan, architecture, this document and CLAUDE.md reflect it, and no prose still asserts the gap it closed
@@ -112,7 +113,7 @@ These already fire without being asked — don't re-check them by hand:
 | After every file edit | `ruff format` + `ruff check --fix` | `.claude/settings.json` |
 | End of every turn | `mypy` | `.claude/settings.json` |
 | On commit | Author is `mh2005in` → gitleaks on staged diff → fast pytest | `.githooks/pre-commit` |
-| After a clean `deploy-verify` | Removes caches, dangling images, build cache, scratchpad | `.claude/hooks/deploy-verify-cleanup.sh` |
+| After a clean `deploy-verify` | Removes this project's Python caches, dangling images and empty dirs | `.claude/hooks/deploy-verify-cleanup.sh` |
 | On merge into `main` | Removes merged worktrees | `.githooks/post-merge` |
 | PR touching `backend/**` | `ruff format --check`, `ruff check`, `mypy`, fast pytest in CI | `.github/workflows/backend-ci.yml` |
 | PR touching `frontend/**` | Mocked Playwright E2E in CI | `.github/workflows/frontend-e2e.yml` |
@@ -123,10 +124,10 @@ Enable the git hooks in a fresh clone:
 git config core.hooksPath .githooks
 ```
 
-Between them, the local hooks and the two CI workflows mean the same gates apply
-whether or not a contributor has the hooks configured: `backend-ci` re-runs the
-format, lint, type and fast-test gates on every backend PR, and `frontend-e2e`
-runs the mocked Playwright suite on every frontend PR.
+CI covers a contributor without the hooks for most of this: `backend-ci` re-runs the
+format, lint, type and fast-test gates on every backend PR, and `frontend-e2e` runs
+the mocked Playwright suite on every frontend PR. The author check and the gitleaks
+scan have no CI equivalent, so without the hooks nothing runs them.
 
 ## 5. The skills and agents, and how they fit together
 

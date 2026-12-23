@@ -2,7 +2,9 @@
 # Pre-commit gate. Runs, in order: author check, secret scan (gitleaks),
 # fast tests (pytest). Any failure blocks the commit.
 #
-# Bypass a false positive with: git commit --no-verify
+# Don't bypass it with --no-verify, which skips every check at once. For a gitleaks
+# false positive, mark that one line with a `gitleaks:allow` comment, or add the
+# finding's fingerprint to .gitleaksignore.
 #
 # Enable in a fresh clone with:  git config core.hooksPath .githooks
 #
@@ -25,7 +27,6 @@ if ! command -v gitleaks >/dev/null 2>&1; then
     echo "gitleaks is not installed — cannot scan staged changes for secrets." >&2
     echo "Install it:  winget install gitleaks   (or scoop / choco / brew)" >&2
     echo "Docs: https://github.com/gitleaks/gitleaks#installing" >&2
-    echo "To commit without scanning (not recommended): git commit --no-verify" >&2
     exit 1
 fi
 
@@ -37,11 +38,10 @@ fi
 if ! command -v uv >/dev/null 2>&1; then
     echo "uv is not installed — cannot run tests before commit." >&2
     echo "Install it:  https://docs.astral.sh/uv/getting-started/installation/" >&2
-    echo "To commit without running tests (not recommended): git commit --no-verify" >&2
     exit 1
 fi
 
 if ! uv run --directory backend pytest -q -m "not integration"; then
-    echo "Tests failed — commit blocked. Fix them or use: git commit --no-verify" >&2
+    echo "Tests failed — commit blocked. Fix the cause, then commit again." >&2
     exit 1
 fi

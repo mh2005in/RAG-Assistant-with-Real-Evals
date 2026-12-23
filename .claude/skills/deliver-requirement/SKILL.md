@@ -76,8 +76,9 @@ Follow [CLAUDE.md](../../../CLAUDE.md) — it wins over anything here:
 
 ## 5. Eval the stage — the step that must not be skipped
 
-If the requirement touches a pipeline stage (`EXT`, `CHK`, `EMB`, `STO`, `RET`,
-`GEN`), it isn't done without a real eval:
+If the requirement claims a pipeline stage (`EXT`, `CHK`, `EMB`, `STO`, `RET`, `GEN`)
+does something *well*, it isn't done without a real eval. A functional contract (a
+status code, a schema constraint) needs tests instead. The eval is:
 
 - **Comparative**: the new strategy against the existing ones, same data, one
   variable changed.
@@ -176,7 +177,7 @@ Don't report the requirement complete until every line holds:
 
 - [ ] Acceptance criterion observably met
 - [ ] Tests in the right tier, passing
-- [ ] Pipeline stage has a real eval with a committed result artifact
+- [ ] Any quality claim about a pipeline stage has a real eval with a committed result artifact
 - [ ] `ruff format`, `ruff check`, `mypy` clean
 - [ ] README reflects it, and it's out of Roadmap
 - [ ] Plan, Architecture, Delivery-Approach and CLAUDE.md reflect it, and no

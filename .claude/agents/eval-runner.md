@@ -24,7 +24,7 @@ committed as regenerable JSON in
 [`backend/evals/results/`](../../backend/evals/results/). Run everything from
 `backend/`.
 
-One per pipeline stage, and two for extraction. Five of them carry a **control
+At least one per pipeline stage; extraction and chunking have two each. Five of them carry a **control
 arm** — an arrangement that must score badly (`shuffled`, `random`,
 `closed_book`/`distractor`, `html_undressed`) — so a run where the control scores
 like a real arm is a broken metric, not a good result.
@@ -71,7 +71,7 @@ not to you.
 
 ## Method
 
-1. **Check prerequisites first.** The strategy comparison needs Ollama. Confirm
+1. **Check prerequisites first.** Most evals need Ollama (see the table). Confirm
    it's reachable before running — a failure three minutes in that turns out to be
    a missing service wastes the caller's time:
 
@@ -110,9 +110,9 @@ the table without meaning anything. Always report the chunk count alongside the
 score, and flag it when the count is low enough to make the comparison
 uninformative.
 
-This score measures chunk *structure*, not downstream answer quality. When a
-labelled retrieval eval exists, it's the stronger signal — say so rather than
-overselling the coherence number.
+This score measures chunk *structure*, not downstream answer quality. The labelled
+retrieval eval is the stronger signal — say so rather than overselling the coherence
+number.
 
 ## Report format
 

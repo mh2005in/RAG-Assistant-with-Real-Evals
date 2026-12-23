@@ -20,7 +20,7 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from services.extraction.base import single_page
+from services.extraction.base import UnreadableDocumentError, single_page
 
 _PARAGRAPH_TAG = qn("w:p")
 _TABLE_TAG = qn("w:tbl")
@@ -32,12 +32,13 @@ class DocxExtractor:
     def extract(self, content: bytes) -> list[str]:
         """Extract ``content`` as a single page of text.
 
-        Raises :class:`ValueError` if ``content`` is not a readable DOCX.
+        Raises :class:`UnreadableDocumentError` if ``content`` is not a readable
+        DOCX.
         """
         try:
             document = Document(BytesIO(content))
         except Exception as exc:  # python-docx raises several package errors
-            raise ValueError("content is not a readable DOCX") from exc
+            raise UnreadableDocumentError("content is not a readable DOCX") from exc
         return single_page(self._blocks(document))
 
     @staticmethod

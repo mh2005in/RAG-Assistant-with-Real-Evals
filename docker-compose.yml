@@ -1,11 +1,19 @@
-# Local stack: the app plus its dependencies -- PostgreSQL + pgvector (storage)
-# and Ollama (embedding + generation). Bring the whole thing up with:
+# Local stack: the frontend and the app, plus the app's dependencies -- PostgreSQL
+# + pgvector (storage) and Ollama (embedding + generation). Bring it all up with:
 #
-#   docker compose up -d --build      # app on http://localhost:8000
+#   docker compose up -d --build      # UI on http://localhost:4200, API on :8000
+#
+# Then, from backend/, run the tests that need the database:
+#
 #   DATABASE_URL=postgresql://rag:rag@localhost:5435/rag uv run pytest -m integration
 #
 # Services reach each other by name on the internal network (db:5432,
-# ollama:11434); the published ports are only for host access.
+# ollama:11434). The published ports are only for this machine, so they bind to
+# loopback: a bare "8000:8000" would listen on every network interface, offering a
+# database with a well-known password and an unauthenticated API to the whole LAN.
+# Both loopback addresses are needed. `localhost` resolves to ::1 first on Windows,
+# and with nothing published there a psycopg connection hangs rather than falling
+# back to 127.0.0.1.
 #
 # Credentials default to local-dev values (rag/rag); override them via the shell
 # or a .env file. These are NOT production secrets -- never point this at real data.
@@ -47,7 +55,8 @@ services:
       OLLAMA_MODEL: "${OLLAMA_MODEL:-gemma2:2b}"
       OLLAMA_EMBED_MODEL: "${OLLAMA_EMBED_MODEL:-nomic-embed-text}"
     ports:
-      - "${APP_PORT:-8000}:8000"
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+      - "[::1]:${APP_PORT:-8000}:8000"
 
   frontend:
     # Nginx serving the compiled Angular SPA (see frontend/Dockerfile, build
@@ -60,7 +69,8 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "${FRONTEND_PORT:-4200}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-4200}:80"
+      - "[::1]:${FRONTEND_PORT:-4200}:80"
 
   db:
     # Postgres with the pgvector extension preinstalled (matches vector(768) in
@@ -72,7 +82,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rag}
       POSTGRES_DB: ${POSTGRES_DB:-rag}
     ports:
-      - "${POSTGRES_PORT:-5435}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5435}:5432"
+      - "[::1]:${POSTGRES_PORT:-5435}:5432"
     volumes:
       # Persist data across restarts.
       - pgdata:/var/lib/postgresql/data
@@ -98,7 +109,8 @@ services:
     image: ollama/ollama:latest
     container_name: rag-ollama
     ports:
-      - "${OLLAMA_PORT:-11434}:11434"
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+      - "[::1]:${OLLAMA_PORT:-11434}:11434"
     volumes:
       # Persist pulled models so they are not re-downloaded on restart.
       - ollama:/root/.ollama

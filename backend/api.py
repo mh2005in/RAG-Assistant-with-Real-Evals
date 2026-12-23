@@ -1,13 +1,25 @@
-"""FastAPI service exposing a file-processing endpoint.
+"""FastAPI service exposing the RAG pipeline.
+
+Four endpoints: ``/process``, ``/evaluate``, ``/retrieve`` and ``/answer``.
 
 Run with:
-    uv run uvicorn api:app --host 127.0.0.1 --port 9080
+    uv run uvicorn api:app --host 127.0.0.1 --port 8000
+
+**Nothing slow runs on the event loop.** The services are synchronous and spend
+their time waiting on Ollama and Postgres, for minutes at a time when a model runs
+on CPU. Called directly from an ``async def`` handler, one request would stall
+every other one, the container healthcheck included. So the read-only routes are
+plain ``def`` handlers, which FastAPI runs in its thread pool, and the two that
+rewrite a document's chunks hand off to that pool explicitly (see
+``_chunk_writes``).
 """
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 
 from dtos.requests import (
@@ -26,17 +38,25 @@ from dtos.responses import (
 )
 from services.answering import Answering
 from services.evaluation import Evaluation
+from services.extraction import UnreadableDocumentError
 from services.file_processing import FileProcessing
 from services.generation import LLMClient, OllamaClient
 from services.retrieval import Retrieval
 from services.storage import PostgresStorage
 
-app = FastAPI(title="RAG Assistant — File Processing")
+app = FastAPI(title="RAG Assistant")
 
 file_processing = FileProcessing()
 evaluation = Evaluation()
 retrieval = Retrieval()
 answering = Answering()
+
+# Held by /process and /evaluate, so only one request rewrites chunks at a time.
+# /process commits chunk by chunk, and /evaluate deletes the losers of a scoring it
+# began earlier; interleaved on the same document, either could leave it with a mix
+# of two runs. An asyncio lock keeps the waiting requests off the thread pool. It covers a single
+# server process, which is how the app is deployed (see backend/Dockerfile).
+_chunk_writes = asyncio.Lock()
 
 
 def get_storage() -> Iterator[PostgresStorage]:
@@ -116,6 +136,9 @@ async def process(
     row — none is scored or dropped here. Call ``/evaluate`` to compare the stored
     strategies and keep the best. The response reports which strategies were
     stored and their chunk counts.
+
+    A file whose type cannot be identified is reported as ``unknown`` and not
+    stored; one that is corrupt, or not really the type it claims, is a 422.
     """
     fixed_request = (
         FixedSizeChunkingRequest(chunk_size=chunk_size)
@@ -144,17 +167,26 @@ async def process(
             ) from exc
 
     content = await file.read()
-    return file_processing.process(
-        content,
-        name,
-        access_role,
-        fixed_size=fixed_request,
-        page_exclusion=exclusion,
-        structural=structural_request,
-        filename=file.filename,
-        content_type=file.content_type,
-        storage=storage,
-    )
+    try:
+        async with _chunk_writes:
+            return await run_in_threadpool(
+                file_processing.process,
+                content,
+                name,
+                access_role,
+                fixed_size=fixed_request,
+                page_exclusion=exclusion,
+                structural=structural_request,
+                filename=file.filename,
+                content_type=file.content_type,
+                storage=storage,
+            )
+    except UnreadableDocumentError as exc:
+        # Same shape as the other 422s, so the caller learns which field was bad.
+        raise HTTPException(
+            status_code=422,
+            detail=[{"type": "unreadable_document", "loc": ("file",), "msg": str(exc)}],
+        ) from exc
 
 
 @app.post("/evaluate", response_model=EvaluateResponse)
@@ -171,7 +203,8 @@ async def evaluate(
     holding one strategy. Only a document matching the request's ``access_role``
     can be evaluated; a 404 is returned when it has no readable chunks.
     """
-    result = evaluation.evaluate(request, storage)
+    async with _chunk_writes:
+        result = await run_in_threadpool(evaluation.evaluate, request, storage)
     if not result.evaluations:
         raise HTTPException(
             status_code=404,
@@ -184,7 +217,7 @@ async def evaluate(
 
 
 @app.post("/retrieve", response_model=RetrievalResponse)
-async def retrieve(
+def retrieve(
     request: RetrievalRequest,
     storage: PostgresStorage = Depends(get_storage),
 ) -> RetrievalResponse:
@@ -196,7 +229,7 @@ async def retrieve(
 
 
 @app.post("/answer", response_model=AnswerResponse)
-async def answer(
+def answer(
     request: AnswerRequest,
     storage: PostgresStorage = Depends(get_storage),
     llm: LLMClient = Depends(get_llm),
@@ -212,4 +245,4 @@ async def answer(
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=9080)
+    uvicorn.run(app, host="127.0.0.1", port=8000)

@@ -6,9 +6,10 @@ pairs), keep the best and delete the losers. Route handlers stay thin and
 delegate here (see CLAUDE.md).
 
 Scoring is deliberately *separate* from chunking: ``/process`` stores every
-strategy without judging it, and this stage decides the winner after the fact. So
-a document can be re-evaluated (e.g. with a different question set) without
-re-chunking.
+strategy without judging it, and this stage decides the winner after the fact, once
+there are questions to judge by. Deciding is one-way: the losers are deleted, so
+comparing every strategy again (e.g. on a different question set) means processing
+the document again.
 
 The metric is a labelled retrieval eval. For each question the document's chunks
 are retrieved *per strategy* (via the same pgvector search retrieval uses), and

@@ -26,14 +26,22 @@ _BLOCK_SEPARATOR = "\n\n"
 _LINE_WHITESPACE = re.compile(r"[^\S\n]+")
 
 
+class UnreadableDocumentError(ValueError):
+    """The bytes are not readable as the document type they were taken for.
+
+    Its own type so the API can answer 422 for a bad upload without also
+    swallowing every other :class:`ValueError` raised while processing it.
+    """
+
+
 class Extractor(Protocol):
     """An extraction strategy: a document's bytes in, per-page text out."""
 
     def extract(self, content: bytes) -> list[str]:
         """Extract ``content`` into per-page text, page 1 at index 0.
 
-        Raises :class:`ValueError` if ``content`` is not readable as the format
-        the extractor handles.
+        Raises :class:`UnreadableDocumentError` if ``content`` is not readable as
+        the format the extractor handles.
         """
         ...
 

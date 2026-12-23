@@ -9,7 +9,11 @@ known type belongs here.
 """
 
 from dtos.responses import DocType
-from services.extraction.base import Extractor, single_page
+from services.extraction.base import (
+    Extractor,
+    UnreadableDocumentError,
+    single_page,
+)
 from services.extraction.docx import DocxExtractor
 from services.extraction.html import HtmlExtractor
 from services.extraction.pdf import PdfExtractor
@@ -39,6 +43,7 @@ __all__ = [
     "HtmlExtractor",
     "PdfExtractor",
     "TextExtractor",
+    "UnreadableDocumentError",
     "extractor_for",
     "single_page",
 ]
