@@ -65,6 +65,7 @@ has to be able to run them against each other. Deciding **which** type a file is
 stays on `FileProcessing` (`_detect_doc_type`); **reading** that type lives behind
 `Extractor` in `services/extraction/`. A format is added there and nothing
 downstream changes.
+
 A stage only becomes its own module when it has several interchangeable
 implementations to hold (chunking, embedding, generation), because that is what an
 interface is *for*.
@@ -98,18 +99,21 @@ sequenceDiagram
     C->>A: document + name + access_role (+ chunk_size, exclude_pages, structural)
     A->>F: process(...)
     F->>F: detect type, extract pages (per-format Extractor), apply page exclusions
-    loop every strategy
-      F->>F: chunk
-      F->>O: embed chunks
+    loop every strategy, one chunk at a time
+      F->>F: next chunk
+      F->>O: embed it
+      opt first chunk of the document
+        F->>P: get or create document row, delete its old chunks
+      end
+      F->>P: insert it
     end
-    F->>P: upsert document row, replace all chunks
     F-->>C: strategies + chunk counts
 ```
 
 The design decision worth naming: **`/process` scores nothing.** The caller does
 not pick a strategy and no strategy is dropped. Every strategy's chunks are stored
-against one `documents` row, numbered from 0 *per strategy*. Ingest stays cheap
-and repeatable, and scoring becomes a separate, re-runnable stage.
+against one `documents` row, numbered from 0 *per strategy*. Ingest needs no
+questions, and scoring becomes a separate stage that runs once there are some.
 
 ### `POST /evaluate` — score, then prune
 
@@ -120,11 +124,14 @@ sequenceDiagram
     participant O as Ollama
     participant P as Postgres
     C->>E: document_id + access_role + top_k + qa_pairs
-    loop each question × each stored strategy
-      E->>O: embed question
-      E->>P: top-k similarity search (this doc, this strategy)
-      E->>O: embed expected answer
-      E->>E: best cosine match against retrieved chunks
+    E->>P: read the document's chunks, by strategy
+    E->>O: embed every question and expected answer
+    loop each stored strategy
+      E->>O: embed its chunks
+      loop each question
+        E->>P: top-k similarity search (this doc, this strategy)
+        E->>E: best cosine match, plus the rank-aware metrics
+      end
     end
     E->>E: aggregate per strategy with pandas
     E->>P: delete every losing strategy's chunks
@@ -134,6 +141,10 @@ sequenceDiagram
 `answer_similarity` — the mean across questions of each question's best match — is
 the ranking metric. `hit_rate` is the fraction of questions matched above a
 threshold, reported but not used to rank.
+
+**Evaluation is one-way.** Deleting the losers means a second `/evaluate` has only
+the winner left to score, so comparing every strategy again means processing the
+document again (D4).
 
 **Why embedding similarity and not an LLM judge?** The Q&A pairs are authored
 ahead of time, outside the system. So the eval itself makes no LLM calls: it
@@ -196,8 +207,10 @@ erDiagram
   planner does not actually use it (see D15), so search is exact rather than
   approximate today.
 
-**Access control is a column, enforced in the application layer.** Every read
-filters on `access_role`. It's deliberately the simplest thing that works; when
+**Access roles are a column, filtered on in the application layer.** Every read
+filters on `access_role`, but the caller supplies the role and nothing verifies it:
+the filter separates documents, it does not protect them. That is acceptable only
+because the stack listens on loopback (D17). It's deliberately simple; when
 a document needs several roles the column becomes a `document_roles` join table
 (`REQ-SEC-02`), and the schema already says so.
 
@@ -214,13 +227,21 @@ returns. Two dependencies are injected per request:
   thread-safe.
 - `get_llm()` — the Ollama client built from environment.
 
-Both exist so tests can override them with fakes, which is why 230 of the 236
-tests run with no database and no network.
+Both exist so tests can override them with fakes, which is why the default test run
+needs no database and no network.
 
-One nuance in `/process`: three of its fields arrive as JSON strings inside a
-multipart form, so they are validated by hand and their errors re-raised as a 422
-whose `loc` names the offending field. Otherwise a bad regex would surface as an
-unattributed "Input should be an object".
+One nuance in `/process`: two of its fields (`exclude_pages` and `structural`)
+arrive as JSON strings inside a multipart form, so they are validated by hand and
+their errors re-raised as a 422 whose `loc` names the offending field. Otherwise a
+bad regex would surface as an unattributed "Input should be an object". A file that
+cannot be read as its detected type gets the same treatment: the extractor raises
+`UnreadableDocumentError`, and the route turns it into a 422 on `file`.
+
+**Slow work stays off the event loop.** The services are synchronous and wait on
+Ollama and Postgres, sometimes for minutes. `/retrieve` and `/answer` are plain
+`def` routes, which FastAPI runs in its thread pool. `/process` and `/evaluate` hand
+off to the same pool while holding a lock, because each changes a document's chunks
+and must not interleave with another run (D18).
 
 ## 6. Frontend
 
@@ -246,7 +267,7 @@ Short entries, kept because the reasoning matters more than the choice.
 | # | Decision | Why | Cost accepted |
 | --- | --- | --- | --- |
 | D1 | Everything local (Ollama for both models, Postgres for vectors) | No API keys, no per-call cost, runs on a laptop | A small local model is a weaker generator and a weaker judge |
-| D2 | Chunk every strategy at ingest; score in a separate endpoint | Ingest stays cheap and deterministic; a document can be re-scored with a new question set without re-chunking | Storage holds several strategies until `/evaluate` prunes |
+| D2 | Chunk every strategy at ingest; score in a separate endpoint | Ingest needs no questions, and scoring can wait until there are some | Storage holds several strategies until `/evaluate` prunes |
 | D3 | Rank strategies by embedding similarity, not an LLM judge | Deterministic, free, repeatable; Q&A pairs are authored externally anyway | Can't see answer *quality* — only retrieval quality |
 | D4 | `/evaluate` deletes the losing strategies | The document ends in one clean state; retrieval isn't polluted by dead chunks | Re-comparing means re-processing the document |
 | D5 | One service class per endpoint | Keeps the call graph obvious; avoids a module-per-step maze | A large service class, mitigated by private methods |
@@ -260,7 +281,9 @@ Short entries, kept because the reasoning matters more than the choice.
 | D13 | Embed bare text, not `nomic-embed-text`'s documented `search_query:` / `search_document:` prefixes | Measured, not assumed: the prefixes lift paraphrase similarity (0.604 → 0.658) but lift arbitrary-pair similarity far more — 85% of corpus sentence pairs would clear `ANSWER_MATCH_THRESHOLD` against 21% today, and easy-negative accuracy falls | Probably leaving retrieval quality on the table. Adopting them is a recalibration of both thresholds plus a re-run of the retrieval and faithfulness evals, not a switch |
 | D14 | Treat cosine similarity as a topic signal, not a meaning signal | The embedding eval's triplets are unambiguous: neither the shipped embedder nor a TF-IDF baseline ever ranks a paraphrase above a same-vocabulary contradiction (0 of 16), while both separate topics comfortably | Every threshold in the system inherits this. It is why D11 scores against sentences rather than chunks, and why an entailment-aware judge (`REQ-EVL-05`) is the only real fix |
 | D15 | Keep the HNSW index even though nothing currently uses it | The storage eval reads `EXPLAIN` for all three `search_chunks` call shapes and the planner picks none of them: it gathers the role's chunks by foreign key and sorts them exactly, because a plan's cost ignores detoasting the 3 kB vector. Forced to use the index, recall stays 1.000 at every `ef_search` — so nothing is lost by leaving it in place, and it is already there for the corpus size that will need it | Index maintenance on every insert (folded into the ~56 rows/s the eval measures) buying nothing on any read today; whether the FK-and-sort plan still wins at 10× the rows is unmeasured |
-| D16 | One pinned Compose project name shared by every checkout, rather than per-directory isolation | The services carry fixed `container_name`s while Compose derives the project from the directory, so a stack started in a worktree became a second project competing for the same names and ports — and the post-merge hook then deleted the worktree, stranding containers whose bind mounts pointed nowhere and which blocked every later `up`. Pinning the name makes `up` adopt and `down` clean up from anywhere | Two checkouts cannot run the stack at once — no loss, since they already shared the published ports — and all checkouts share one set of volumes |
+| D16 | One pinned Compose project name shared by every checkout, rather than per-directory isolation | The services carry fixed `container_name`s while Compose derives the project from the directory, so a stack started in a worktree became a second project competing for the same names and ports — and the post-merge hook then deleted the worktree, stranding containers whose bind mounts pointed nowhere and which blocked every later `up`. Pinning the name makes `up` adopt and `down` clean up from anywhere | Two checkouts cannot run the stack at once — no loss, since they already shared the published ports — and all checkouts share one set of volumes. A worktree must also be pointed at the root checkout's `.env`, or `up` recreates the shared containers with the defaults |
+| D17 | Publish the stack's ports on loopback only (`127.0.0.1` and `::1`) | The API has no login, `access_role` is taken on trust, and the default database password is public. A bare port mapping listens on every interface, which offered all of that to the local network | Reaching the UI from another device needs a deliberate change, and authentication first. Each port is listed twice, because with `::1` missing a `localhost` database connection on Windows hung for minutes |
+| D18 | One process-wide lock around `/process` and `/evaluate` | `/process` commits chunk by chunk and `/evaluate` deletes on the strength of an earlier read, so two runs on one document could mix. Blocking the event loop used to prevent that by accident; the lock keeps the guarantee without stalling every other request | Uploads and evaluations queue behind one another, even for different documents; more than one server process would need a database lock instead |
 
 ## 8. Extension points
 

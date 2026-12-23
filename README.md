@@ -38,7 +38,7 @@ flowchart LR
       AUG --> GEN["Generate<br/>(Ollama)"]
       GEN --> A["Answer + sources"]
     end
-    ST -.-> RD
+    ST -.-> RS
     PR -.-> ST
     ST -.-> SR
 ```
@@ -47,24 +47,22 @@ flowchart LR
   **every** strategy, and embed and store them all. Four types are ingested — PDF
   (PyMuPDF), DOCX (python-docx), HTML (BeautifulSoup) and plain text — each behind
   the same `Extractor` interface; anything else comes back as `doc_type:
-  "unknown"` and is stored as nothing. You don't pick a strategy, and none is
-  scored or dropped here: the response reports which strategies were stored and
-  their chunk counts.
-- **`POST /evaluate`** — score a stored document's strategies against a caller-
-  supplied labelled set (question/expected-answer pairs): retrieve against each
-  strategy for every question, rank the strategies by how well their retrievals
-  match the expected answers (aggregated with pandas), then keep the winner's
-  chunks and delete the losers. Scoring is a **separate stage** from chunking, so
-  a document can be re-evaluated (e.g. with a different question set) without
-  re-processing.
+  "unknown"` and is not stored. You don't pick a strategy, and none is scored or
+  dropped here: the response reports which strategies were stored and their chunk
+  counts.
+- **`POST /evaluate`** — score a stored document's strategies against a labelled
+  set you supply (question/expected-answer pairs): retrieve against each strategy
+  for every question, rank the strategies by how well their retrievals match the
+  expected answers, then keep the winner's chunks and delete the losers.
 - **`POST /retrieve`** — embed a query and run a pgvector cosine similarity
   search over the stored chunks, filtered by access role. Returns the closest
   chunks with similarity scores.
 - **`POST /answer`** — retrieve context, build a prompt that grounds the model in
   it (the *augment* step), and generate a cited answer with its source chunks.
 
-Each stage sits behind a small interface (`Chunker`, `Embedder`, `LLMClient`,
-`PostgresStorage`) so strategies/backends stay swappable and comparable in evals.
+Every stage with interchangeable backends sits behind a small interface
+(`Extractor`, `Chunker`, `Embedder`, `LLMClient`), so they stay swappable and
+comparable in evals. Storage has one backend, the `PostgresStorage` class.
 
 ## Tech stack
 
@@ -75,13 +73,14 @@ Each stage sits behind a small interface (`Chunker`, `Embedder`, `LLMClient`,
 | Web framework | FastAPI + Uvicorn |
 | Validation | Pydantic v2 (all request/response DTOs) |
 | Document extraction | PyMuPDF (PDF), python-docx (DOCX), BeautifulSoup (HTML) |
+| Web UI | Angular 20, served by nginx |
 | Embeddings & generation | Ollama (`nomic-embed-text` 768-dim, `gemma2:2b`) |
 | Vector store | PostgreSQL 17 + pgvector (HNSW, cosine) |
 | DB driver | psycopg 3 + pgvector adapter |
 | Eval scoring | pandas (+ NumPy) for the `/evaluate` retrieval eval |
-| Tests / types / lint | pytest, mypy, Ruff |
+| Tests / types / lint | pytest, Playwright, mypy, Ruff |
 | CI | GitHub Actions (backend gates; mocked frontend E2E) |
-| Local stack | Docker Compose (app + db + Ollama) |
+| Local stack | Docker Compose (frontend + app + db + Ollama) |
 
 ## Quickstart (Docker)
 
@@ -104,9 +103,10 @@ RAM/VRAM) in `.env`. When it's up:
 - App: <http://localhost:8000> — interactive API docs at
   <http://localhost:8000/docs>
 - Services reach each other over the internal network (the frontend proxies to
-  `app:8000`; the app talks to `db:5432` and `ollama:11434`); the published host
-  ports (`4200`, `8000`, `5435`, `11434`) are only for direct access from your
-  machine.
+  `app:8000`; the app talks to `db:5432` and `ollama:11434`). The published host
+  ports (`4200`, `8000`, `5435`, `11434`) are bound to loopback (`127.0.0.1` and
+  `::1`), so they are reachable from your machine and not from the rest of your
+  network.
 
 Stop it with `docker compose down` (add `-v` to also wipe the Postgres data and
 pulled models).
@@ -119,6 +119,14 @@ instead of starting a second copy that fights the first over the `rag-*` contain
 names and the published ports, and `docker compose down` from any checkout stops
 it. The trade-off is that two checkouts cannot run the stack simultaneously; they
 never could, since they share the host ports.
+
+A worktree has no `.env` of its own, because the file is gitignored. Point Compose
+at the root checkout's copy, or `up` recreates the shared containers with the
+defaults (moving Ollama from GPU back to CPU, for example):
+
+```bash
+docker compose --env-file ../../../.env up -d --build   # from .claude/worktrees/<name>/
+```
 
 ## Using the API
 
@@ -157,12 +165,14 @@ curl -X POST http://localhost:8000/process \
 
 A file whose type cannot be identified comes back as `doc_type: "unknown"` with
 `processed: true`, no `document_id` and no strategies — it is reported, not
-ingested, so a stray binary never reaches the embeddings.
+ingested, so a stray binary never reaches the embeddings. A file that is corrupt,
+or not really the type it claims (a legacy `.doc`, for example), is a 422 on the
+`file` field.
 
 **Only PDFs have pages.** DOCX, HTML and plain text leave pagination to whatever
 renders them, so they extract to a single page: their chunks all cite page 1 and
-the per-page stats describe the whole document. `exclude_pages` still applies —
-excluding page 1 of a paginationless document excludes the document.
+the per-page stats describe the whole document. `exclude_pages` still applies, but
+page 1 is all there is: excluding it excludes the whole document.
 
 **No `strategy` field.** Every implemented strategy chunks the document and all of
 their chunks are stored against one `documents` row — none is scored or dropped
@@ -229,12 +239,15 @@ curl -X POST http://localhost:8000/evaluate \
 ```
 
 Scoring is a **separate stage** from chunking: `/process` never judges the
-strategies it stores, so chunking stays cheap and a document can be re-evaluated
-(e.g. with a different question set) without re-chunking. `/evaluate` decides the
+strategies it stores, so uploading needs no questions. `/evaluate` decides the
 winner by **how well each strategy actually retrieves** — keeping the winner's
 chunks and **deleting the rest**, so the document ends up holding exactly one
 strategy. Only a document matching the request's `access_role` is evaluated (a 404
 means no readable chunks).
+
+> **Evaluating is one-way.** Once the losers are deleted, a second `/evaluate` has
+> only the winner left to score. To compare every strategy again, for example on a
+> better question set, process the document again first.
 
 How the winner is chosen — a labelled retrieval eval driven by your `qa_pairs`:
 
@@ -307,8 +320,11 @@ curl -X POST http://localhost:8000/answer \
 # -> { "query": "...", "answer": "... [1]", "sources": [ ... ] }
 ```
 
-**Access control:** a document is stored with a single `access_role`, and
-`/retrieve` / `/answer` only search documents matching the request's role.
+**Access roles:** a document is stored with a single `access_role`, and
+`/evaluate`, `/retrieve` and `/answer` only touch documents matching the request's
+role. The role is whatever the caller sends: there is no login, so it separates
+documents but does **not** protect them. Don't expose the API beyond your machine
+as it stands.
 
 ## Configuration
 
@@ -322,8 +338,9 @@ and `ollama` service configs); override defaults through `.env` or the shell. Se
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `rag` / `rag` / `rag` | Postgres container |
 | `POSTGRES_PORT` | `5435` | host port for Postgres (container listens on 5432) |
 | `APP_PORT` | `8000` | host port for the app |
+| `FRONTEND_PORT` | `4200` | host port for the web UI |
 | `OLLAMA_MODEL` | `gemma2:2b` | generation model (`/answer`) |
-| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | embedding model (`/process`, `/retrieve`) |
+| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` | embedding model (all four endpoints) |
 | `OLLAMA_GPU_COUNT` | `0` | GPUs given to Ollama: `0` = CPU, `all` = every NVIDIA GPU, `N` = N GPUs |
 | `OLLAMA_PORT` | `11434` | host port for Ollama |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | app → Ollama (compose sets `http://ollama:11434`) |
@@ -346,13 +363,12 @@ OLLAMA_GPU_COUNT=0   docker compose up -d ollama   # CPU (default, works everywh
 
 Anything other than `0` needs the [NVIDIA Container
 Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-on the host. Confirm which one is in use with `docker exec rag-ollama ollama ps`
-and read the `PROCESSOR` column.
+on the host.
 
 **GPU only helps if the model fits in VRAM.** Ollama offloads as many layers as
 fit and runs the rest on CPU. The default `gemma2:2b` (~1.6 GB) fits even on a
 small card (e.g. a 4 GB GTX 1650) and is meaningfully faster on CUDA there. A big
-model like `gpt-oss:20b` (~16 GB) barely offloads on such a card and runs on CPU
+model like `gpt-oss:20b` (~13 GB) barely offloads on such a card and runs on CPU
 either way, so `OLLAMA_GPU_COUNT=all` makes little difference until it fits.
 Check what actually happened with `docker exec rag-ollama ollama ps` and
 read the `PROCESSOR` column (`100% CPU`, `NN%/MM% CPU/GPU`, or `100% GPU`).
@@ -367,7 +383,7 @@ shared environment config stay at the root and orchestrate both.
 backend/                   the Python/RAG service (run uv commands from here)
   api.py                   FastAPI app: /process, /evaluate, /retrieve, /answer (+ DI wiring)
   dtos/
-    requests/              request models (chunking, evaluate, retrieval, answer)
+    requests/              request models (chunking, pages, evaluate, retrieval, answer)
     responses/             response models (process, evaluate, chunk, retrieval, answer)
   services/
     file_processing.py     /process: detect → extract → chunk → embed → store
@@ -381,7 +397,7 @@ backend/                   the Python/RAG service (run uv commands from here)
     generation/            LLMClient interface + Ollama backend + answer-faithfulness metric
     storage/               PostgresStorage (pgvector reads/writes)
   db/schema.sql            documents + chunks tables, FK + HNSW cosine index
-  evals/                   reproducible evals — one per pipeline stage (+ data/, results/)
+  evals/                   reproducible evals for every pipeline stage (+ data/, results/)
   tests/                   pytest: fast offline units + DB integration (marked)
   Dockerfile               app image (uv, uvicorn)
   pyproject.toml, uv.lock  dependencies + pinned lockfile
@@ -456,11 +472,11 @@ uv run python -m evals.retrieval_ranking_eval      # rank-aware retrieval metric
 uv run python -m evals.answer_faithfulness_eval    # is a generated answer grounded?
 ```
 
-Most of them embed text, so they need the Ollama service running. Three are
-different: the two extraction evals need neither Ollama nor a database, and the
-storage eval needs **both** Ollama and a live PostgreSQL/pgvector — it is measuring the
-index, which no in-memory stand-in can imitate. Give it the database the same way
-the integration tests get it:
+Most of them embed text, so they need the Ollama service running. Four are
+different: the two extraction evals and the fixed-size sweep need neither Ollama
+nor a database, and the storage eval needs **both** Ollama and a live
+PostgreSQL/pgvector — it is measuring the index, which no in-memory stand-in can
+imitate. Give it the database the same way the integration tests get it:
 
 ```bash
 DATABASE_URL=postgresql://rag:rag@localhost:5435/rag uv run python -m evals.storage_index_eval
@@ -669,8 +685,8 @@ the same population and scores 0.000–0.020 against the same exact answer, so t
 metric can plainly tell a good answer from a bad one — a recall of 1.000 is a real
 1.000 and not a metric stuck on success. The recall figures and the plans reproduce
 exactly between runs; the latency columns do not, and are there to show no arm
-buys its recall with time rather than to rank the arms. (The extraction eval is
-deterministic by construction — nothing in it calls a live service. The embedding
+buys its recall with time rather than to rank the arms. (The extraction evals are
+deterministic by construction — nothing in them calls a live service. The embedding
 eval reproduced byte for byte across repeat runs here, but it is only as
 reproducible as Ollama's embeddings are.)
 
@@ -758,6 +774,7 @@ Three things worth naming:
   fitted on a small set — which is why `mean_support`, needing no threshold, is
   the number to trust.
 
+### CI and git hooks
 
 **CI.** Every pull request touching `backend/**` runs the same gates on GitHub
 Actions, against a lockfile-pinned install: `ruff format --check`, `ruff check`,
@@ -768,8 +785,10 @@ stack is verified separately. Pull requests touching `frontend/**` run the mocke
 Playwright suite
 ([`.github/workflows/frontend-e2e.yml`](.github/workflows/frontend-e2e.yml)).
 
-**Pre-commit hook:** a gitleaks secret scan runs on commit. Enable the repo's
-hooks in a fresh clone with `git config core.hooksPath .githooks` (requires
+**Pre-commit hook:** every commit is checked for the expected author, scanned for
+secrets with gitleaks, and blocked if a fast test fails. The first two run only
+here, not in CI. Enable the repo's hooks in a fresh clone with
+`git config core.hooksPath .githooks` (requires
 [gitleaks](https://github.com/gitleaks/gitleaks#installing) installed). See
 [CLAUDE.md](CLAUDE.md) for the full contributor conventions.
 
@@ -782,14 +801,13 @@ A single-page [Angular 20](https://angular.dev) app (standalone components) in
   (`POST /answer`, a grounded reply plus its cited source chunks) or **Retrieve**
   (`POST /retrieve`, the raw ranked chunks). Optional top-K and chunking-strategy
   filter.
-- **Admin** (`/admin`) — for maintainers. **Upload &amp; process** a document —
-  PDF, DOCX, HTML or plain text —
-  (`POST /process`, with optional chunk size, page exclusions, and structural
-  section patterns — one regex per line — plus their word bounds) and then
-  **Evaluate** the stored strategies (`POST /evaluate`) against a list of
-  question / expected-answer pairs; the upload pre-fills the document id, and the
-  result table shows each strategy's answer similarity, hit rate, and which one
-  was kept.
+- **Admin** (`/admin`) — for maintainers. **Upload & process** a PDF, DOCX, HTML
+  or plain-text document (`POST /process`), optionally setting the chunk size, page
+  exclusions, and structural section patterns (one regex per line) with their word
+  bounds. Then **Evaluate** the stored strategies (`POST /evaluate`) against a list
+  of question / expected-answer pairs. The upload pre-fills the document id, and
+  the result table shows each strategy's answer similarity, hit rate, recall@k, MRR
+  and nDCG@k, and which one was kept.
 
 The **access role** is set once in the header and applied to every request. In
 every setup the browser talks to a single origin — the four API paths are
