@@ -168,6 +168,7 @@ test.describe('Admin tab (mocked backend)', () => {
     const loser = evalTable.locator('tbody tr').filter({ hasText: 'fixed' });
     await expect(loser).toContainText('—');
   });
+
   test('a non-PDF document is uploaded and its type reported', async ({ page }) => {
     await page.route('**/process', async (route: Route) => {
       await route.fulfill({
@@ -211,6 +212,33 @@ test.describe('Admin tab (mocked backend)', () => {
     await page.getByRole('button', { name: /Upload & process/ }).click();
 
     await expect(page.getByText(/Nothing was stored \(doc type: unknown\)/)).toBeVisible();
+    await expect(page.getByText(/type could not be identified/)).toBeVisible();
   });
 
+  test('a recognised file with no text does not blame its type', async ({ page }) => {
+    // What a scanned PDF returns: the type is known, but nothing could be chunked.
+    await page.route('**/process', async (route: Route) => {
+      await route.fulfill({
+        json: {
+          processed: true,
+          doc_type: 'pdf',
+          document_id: null,
+          strategies: [{ strategy: 'fixed', chunk_count: 0 }],
+        },
+      });
+    });
+
+    await page.goto('/admin');
+    await page.getByLabel('Document name').fill('Scan');
+    await page.setInputFiles('input[type=file]', {
+      name: 'scan.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 mock'),
+    });
+    await page.getByRole('button', { name: /Upload & process/ }).click();
+
+    await expect(page.getByText(/Nothing was stored \(doc type: pdf\)/)).toBeVisible();
+    await expect(page.getByText(/No text was left to store/)).toBeVisible();
+    await expect(page.getByText(/type could not be identified/)).toHaveCount(0);
+  });
 });

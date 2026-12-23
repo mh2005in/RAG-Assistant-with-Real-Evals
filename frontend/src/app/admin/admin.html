@@ -19,9 +19,9 @@
     <h2>1 · Upload &amp; process</h2>
     <p class="muted">
       Upload a PDF, Word document, HTML page or text file. The backend chunks it with
-      <em>every</em> strategy, embeds and stores them all
-      under the <strong>{{ session.accessRole || '—' }}</strong>
-      access role. Nothing is scored yet — that's step 2.
+      <em>every</em> strategy, then embeds and stores all the chunks under the
+      <strong>{{ session.accessRole || '—' }}</strong> access role. Nothing is scored yet — that's
+      step 2.
     </p>
   </div>
 
@@ -153,8 +153,13 @@
         </table>
       } @else {
         <p class="error">
-          Nothing was stored (doc type: {{ processResult.doc_type }}). The file's type could not
-          be identified — PDF, DOCX, HTML and plain text are processed.
+          Nothing was stored (doc type: {{ processResult.doc_type }}).
+          @if (processResult.doc_type === 'unknown') {
+            The file's type could not be identified — PDF, DOCX, HTML and plain text are supported.
+          } @else {
+            No text was left to store: the file may be a scan with no text layer, or every page
+            was excluded.
+          }
         </p>
       }
     </div>
@@ -166,8 +171,8 @@
     <h2>2 · Evaluate strategies</h2>
     <p class="muted">
       Score a stored document's chunking strategies against labelled question / expected-answer
-      pairs. The winner's chunks are kept and the rest deleted, so the document ends up on a single
-      strategy.
+      pairs. The winner's chunks are kept and the rest deleted, so to compare every strategy again,
+      upload the document again.
     </p>
   </div>
 

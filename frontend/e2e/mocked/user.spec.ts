@@ -52,6 +52,18 @@ test.describe('Ask tab (mocked backend)', () => {
     await expect(page.getByTestId('chunk')).toHaveCount(2);
   });
 
+  test('the strategy filter offers only strategies that exist', async ({ page }) => {
+    await page.goto('/user');
+
+    // A planned strategy has no chunks, so offering it would always find nothing.
+    await expect(page.getByLabel('Chunking strategy').getByRole('option')).toHaveText([
+      'All strategies',
+      'fixed',
+      'semantic',
+      'structural',
+    ]);
+  });
+
   test('surfaces a FastAPI validation error', async ({ page }) => {
     await page.route('**/answer', async (route: Route) => {
       await route.fulfill({

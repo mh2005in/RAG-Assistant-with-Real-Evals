@@ -18,13 +18,16 @@ _DEFAULT_MAX_WORDS = 400
 
 
 class ChunkingStrategy(str, Enum):
-    """Chunking strategies under evaluation (see README)."""
+    """The implemented chunking strategies (see README).
+
+    Planned strategies stay out until their ``Chunker`` ships: callers filter
+    retrieval by this enum, and no chunk can carry a strategy nothing implements,
+    so listing one early would turn a mistake into an empty result.
+    """
 
     fixed = "fixed"
     semantic = "semantic"
     structural = "structural"
-    recursive = "recursive"
-    llm = "llm"
 
 
 class FixedSizeChunkingRequest(BaseModel):

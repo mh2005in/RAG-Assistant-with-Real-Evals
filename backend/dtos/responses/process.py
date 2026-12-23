@@ -10,8 +10,8 @@ class DocType(str, Enum):
 
     Every member except ``unknown`` is ingestible: it has an extractor behind the
     :class:`~services.extraction.Extractor` seam, so ``/process`` chunks, embeds
-    and stores it. ``unknown`` is the type nothing can read, and is stored as
-    nothing.
+    and stores it. ``unknown`` means the type could not be identified, so nothing
+    is stored.
 
     Only ``pdf`` carries real page boundaries. ``docx``, ``html`` and ``text``
     leave pagination to whatever renders them, so they extract to a single page

@@ -1,13 +1,16 @@
-"""Endpoint tests for the /process route.
+"""Endpoint tests for the four API routes.
 
 The storage dependency is overridden with a fake so these tests never open a
 database connection (see CLAUDE.md); ``fake_storage`` records what would have
 been persisted.
 """
 
+import asyncio
+import threading
 from collections.abc import Callable, Iterator
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -537,3 +540,156 @@ def test_answer_requires_a_query(fake_llm: MagicMock) -> None:
     response = client.post("/answer", json={"access_role": "student"})
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "content_type", "message"),
+    [
+        ("broken.pdf", b"%PDF-1.7 truncated", "application/pdf", "PDF"),
+        # A legacy .doc is not an Office package, so python-docx cannot open it.
+        ("old.doc", b"\xd0\xcf\x11\xe0 legacy", "application/msword", "DOCX"),
+    ],
+)
+def test_an_unreadable_file_is_a_422_naming_the_file_field(
+    fake_storage: MagicMock,
+    filename: str,
+    content: bytes,
+    content_type: str,
+    message: str,
+) -> None:
+    # The type is recognised but the bytes are not readable as it. That is the
+    # caller's input, so it must not surface as an unexplained 500.
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/process",
+        data={"name": filename, "access_role": "analyst"},
+        files={"file": (filename, content, content_type)},
+    )
+
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["loc"] == ["file"]
+    assert error["msg"] == f"content is not a readable {message}"
+    fake_storage.create_document.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/retrieve", "/answer"])
+@pytest.mark.parametrize("strategy", ["recursive", "llm"])
+def test_filtering_by_an_unimplemented_strategy_is_rejected(
+    fake_llm: MagicMock, path: str, strategy: str
+) -> None:
+    # No chunk can carry a strategy nothing implements, so accepting the filter
+    # would return an empty result that looks like "no match".
+    response = client.post(
+        path,
+        json={"query": "q", "access_role": "analyst", "chunking_strategy": strategy},
+    )
+
+    assert response.status_code == 422
+
+
+class _Gate:
+    """A blocking call that reports when it is entered and waits to be released."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, *args: object, **kwargs: object) -> None:
+        self.entered.set()
+        # Bounded, so a regression fails the test instead of hanging the suite.
+        self.release.wait(timeout=2)
+
+
+def _responds_while_blocked(
+    gate: _Gate, path: str, **request: object
+) -> tuple[bool, int]:
+    """Is the API still answering while a ``path`` request is stuck in ``gate``?
+
+    Returns whether ``/openapi.json`` (the container healthcheck) was served
+    before the gate opened, and the blocked request's eventual status.
+    """
+
+    async def scenario() -> tuple[bool, int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            blocked = asyncio.create_task(http.post(path, **request))  # type: ignore[arg-type]
+            while not gate.entered.is_set():
+                await asyncio.sleep(0.01)
+            health = await http.get("/openapi.json")
+            served_first = health.status_code == 200 and not blocked.done()
+            gate.release.set()
+            return served_first, (await blocked).status_code
+
+    return asyncio.run(scenario())
+
+
+def test_the_api_still_responds_during_a_slow_generation(
+    fake_storage: MagicMock, fake_llm: MagicMock
+) -> None:
+    # Local generation can take minutes. If it ran on the event loop, one /answer
+    # would stall every other request and fail the container healthcheck.
+    gate = _Gate()
+    fake_storage.search_chunks.return_value = [
+        RetrievedChunk(
+            document_id=1,
+            document_name="doc.pdf",
+            chunking_strategy="fixed",
+            chunk_index=0,
+            page_number=1,
+            text="context",
+            score=0.9,
+        )
+    ]
+
+    def slow_generate(prompt: str) -> str:
+        gate()
+        return "an answer"
+
+    fake_llm.generate.side_effect = slow_generate
+
+    assert _responds_while_blocked(
+        gate, "/answer", json={"query": "q", "access_role": "analyst"}
+    ) == (True, 200)
+
+
+def test_the_api_still_responds_during_a_slow_ingest(fake_storage: MagicMock) -> None:
+    gate = _Gate()
+    fake_storage.insert_chunk.side_effect = gate
+
+    assert _responds_while_blocked(
+        gate,
+        "/process",
+        data={"name": "notes.txt", "access_role": "analyst"},
+        files={"file": ("notes.txt", b"some text", "text/plain")},
+    ) == (True, 200)
+
+
+def test_ingests_do_not_interleave(fake_storage: MagicMock) -> None:
+    # /process replaces a document's chunks one insert at a time, so two of them
+    # interleaving on the same document would leave it holding a mix of both.
+    gate = _Gate()
+    fake_storage.insert_chunk.side_effect = gate
+
+    async def scenario() -> int:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            uploads = [
+                asyncio.create_task(
+                    http.post(
+                        "/process",
+                        data={"name": "notes.txt", "access_role": "analyst"},
+                        files={"file": ("notes.txt", b"some text", "text/plain")},
+                    )
+                )
+                for _ in range(2)
+            ]
+            while not gate.entered.is_set():
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)  # ample time for the second to start, if it can
+            started = fake_storage.create_document.call_count
+            gate.release.set()
+            await asyncio.gather(*uploads)
+            return started
+
+    assert asyncio.run(scenario()) == 1
+    assert fake_storage.create_document.call_count == 2

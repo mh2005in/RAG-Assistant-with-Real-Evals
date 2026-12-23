@@ -5,16 +5,10 @@
  * /answer. Keep them in sync with the Python DTOs — the field names must match.
  */
 
-/** Chunking strategies under evaluation (backend ChunkingStrategy enum). */
-export type ChunkingStrategy = 'fixed' | 'semantic' | 'structural' | 'recursive' | 'llm';
+/** The implemented chunking strategies (backend ChunkingStrategy enum). */
+export type ChunkingStrategy = 'fixed' | 'semantic' | 'structural';
 
-export const CHUNKING_STRATEGIES: ChunkingStrategy[] = [
-  'fixed',
-  'semantic',
-  'structural',
-  'recursive',
-  'llm',
-];
+export const CHUNKING_STRATEGIES: ChunkingStrategy[] = ['fixed', 'semantic', 'structural'];
 
 /**
  * Detected document type of an uploaded file (backend DocType enum).

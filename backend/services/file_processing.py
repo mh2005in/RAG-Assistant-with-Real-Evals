@@ -161,8 +161,9 @@ class FileProcessing:
         :mod:`services.extraction`). Only ``pdf`` yields more than one page;
         the paginationless formats yield exactly one.
 
-        Raises :class:`ValueError` if ``doc_type`` has no extractor, or if the
-        bytes are not readable as that type.
+        Raises :class:`ValueError` if ``doc_type`` has no extractor, and its
+        subclass :class:`~services.extraction.UnreadableDocumentError` if the bytes
+        are not readable as that type.
         """
         extractor = extractor_for(doc_type)
         if extractor is None:
@@ -220,12 +221,12 @@ class FileProcessing:
         instead of every strategy's chunks accumulating for a single batch write.
         All strategies' chunks land against one ``documents`` row. No strategy is
         scored or dropped here — that is ``/evaluate``'s job (see
-        :class:`~services.evaluation.Evaluation`), so the same document can be
-        scored later without re-chunking.
+        :class:`~services.evaluation.Evaluation`), so scoring can wait until there
+        are questions to score against.
 
         Any type with an extractor is ingested — PDF, DOCX, HTML and plain text.
         A file whose type cannot be identified is reported as
-        :attr:`DocType.unknown` and stored as nothing.
+        :attr:`DocType.unknown` and nothing is stored.
 
         ``fixed_size`` tunes the fixed-size candidate (defaulting to
         ``_DEFAULT_CHUNK_SIZE`` words) and ``structural`` the structural one (its
