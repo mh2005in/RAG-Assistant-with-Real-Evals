@@ -213,6 +213,8 @@ test.describe('Admin tab (mocked backend)', () => {
 
     await expect(page.getByText(/Nothing was stored \(doc type: unknown\)/)).toBeVisible();
     await expect(page.getByText(/type could not be identified/)).toBeVisible();
+    // Unlike a run that finds no text, this one leaves earlier chunks alone.
+    await expect(page.getByText(/have been removed/)).toHaveCount(0);
   });
 
   test('a recognised file with no text does not blame its type', async ({ page }) => {
@@ -239,6 +241,7 @@ test.describe('Admin tab (mocked backend)', () => {
 
     await expect(page.getByText(/Nothing was stored \(doc type: pdf\)/)).toBeVisible();
     await expect(page.getByText(/No text was left to store/)).toBeVisible();
+    await expect(page.getByText(/stored earlier .* have been removed/)).toBeVisible();
     await expect(page.getByText(/type could not be identified/)).toHaveCount(0);
   });
 });

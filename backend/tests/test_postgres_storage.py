@@ -20,6 +20,7 @@ from services.storage import PostgresStorage
 from services.storage.postgres import (
     _DELETE_DOCUMENT_CHUNKS,
     _DELETE_LOSING_CHUNKS,
+    _DELETE_NAMED_DOCUMENT_CHUNKS,
     _INSERT_CHUNK,
     _INSERT_DOCUMENT_IF_NEW,
     _SEARCH_CHUNKS,
@@ -108,6 +109,20 @@ def test_create_document_reads_existing_id_and_never_writes_the_row() -> None:
     assert "ON CONFLICT (name, access_role) DO NOTHING" in _INSERT_DOCUMENT_IF_NEW
     # Nothing updates the documents row: it is immutable once created.
     assert not any("UPDATE documents" in sql for sql in statements)
+
+
+def test_delete_document_chunks_clears_by_name_and_role_in_a_transaction() -> None:
+    conn, cursor = _mock_connection()
+    cursor.rowcount = 3
+
+    deleted = PostgresStorage(conn).delete_document_chunks("doc.pdf", "analyst")
+
+    assert deleted == 3
+    # One statement: the row is neither created nor removed.
+    cursor.execute.assert_called_once_with(
+        _DELETE_NAMED_DOCUMENT_CHUNKS, ("doc.pdf", "analyst")
+    )
+    conn.transaction.assert_called_once_with()
 
 
 def test_insert_chunk_writes_one_row_tagged_and_numbered() -> None:
@@ -379,6 +394,45 @@ def test_reprocessing_a_document_keeps_one_row() -> None:
 
             cur.execute("DELETE FROM documents WHERE id = %s", (second,))
     finally:
+        storage.close()
+
+
+@pytest.mark.integration
+def test_delete_document_chunks_empties_only_that_document() -> None:
+    """Clearing a document leaves its row, and every other document, alone."""
+    conn_str = os.environ.get("DATABASE_URL")
+    if not conn_str:
+        pytest.skip("DATABASE_URL not set; skipping database integration test")
+
+    vector = [0.5] + [0.0] * 767
+
+    def texts(role: str) -> list[str]:
+        return [r.text for r in storage.search_chunks(vector, role, top_k=10)]
+
+    storage = PostgresStorage.connect(conn_str)
+    ids: list[int] = []
+    try:
+        # The same name under another role, and another name under the same role:
+        # matching on only half of the key would clear one of them too.
+        for name, role, text in (
+            ("clear-doc", "clear-tester", "cleared"),
+            ("clear-doc", "clear-other", "other role"),
+            ("keep-doc", "clear-tester", "other name"),
+        ):
+            chunks = {"fixed": [_embedded(1, text, vector)]}
+            ids.append(_store(storage, name, role, chunks))
+
+        assert storage.delete_document_chunks("clear-doc", "clear-tester") == 1
+
+        assert texts("clear-tester") == ["other name"]
+        assert texts("clear-other") == ["other role"]
+        # The row survives, so storing the document again keeps its id.
+        assert storage.create_document("clear-doc", "clear-tester") == ids[0]
+        # A document that was never stored is not an error.
+        assert storage.delete_document_chunks("never-stored", "clear-tester") == 0
+    finally:
+        with storage._conn.cursor() as cur:
+            cur.execute("DELETE FROM documents WHERE id = ANY(%s)", (ids,))
         storage.close()
 
 

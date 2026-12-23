@@ -66,7 +66,7 @@ tests, not by an eval. See `REQ-EVL-02`.
 | ID | Requirement | Status | Acceptance | Evidence |
 | --- | --- | --- | --- | --- |
 | REQ-STO-01 | Persist documents and embedded chunks in PostgreSQL + pgvector, with an HNSW cosine index for similarity search. | Done | The schema creates `documents`, `chunks`, the FK cascade and the HNSW index; integration tests read and write them. | [schema.sql](../backend/db/schema.sql), [test_postgres_storage.py](../backend/tests/test_postgres_storage.py) |
-| REQ-STO-02 | Re-processing the same document (same name + access role) reuses its row and **replaces** its chunks rather than accumulating duplicates. | Done | The unique constraint holds; two `/process` calls leave one `documents` row and one generation of chunks. | [schema.sql](../backend/db/schema.sql), [postgres.py](../backend/services/storage/postgres.py) |
+| REQ-STO-02 | Re-processing the same document (same name + access role) reuses its row and **replaces** its chunks rather than accumulating duplicates. | Done | The unique constraint holds; two `/process` calls leave one `documents` row and one generation of chunks, and a re-run that yields no text leaves none. | [schema.sql](../backend/db/schema.sql), [postgres.py](../backend/services/storage/postgres.py), [test_postgres_storage.py](../backend/tests/test_postgres_storage.py), [test_file_processing.py](../backend/tests/test_file_processing.py) |
 | REQ-STO-03 | Every chunk records the strategy that produced it, numbered from 0 **per strategy**, so several strategies coexist under one document. | Done | The unique constraint spans document, strategy and index; losing strategies are deleted in bulk without touching `documents`. | [schema.sql](../backend/db/schema.sql) |
 
 ## RET — Retrieval

@@ -107,6 +107,9 @@ sequenceDiagram
       end
       F->>P: insert it
     end
+    opt no strategy found any text
+      F->>P: delete the document's old chunks, creating no row
+    end
     F-->>C: strategies + chunk counts
 ```
 
@@ -195,7 +198,8 @@ erDiagram
 
 - `UNIQUE (name, access_role)` on `documents` — **re-processing replaces, it never
   duplicates.** One row per document, because the chunks already record which
-  strategy produced them; nothing needs a second row.
+  strategy produced them; nothing needs a second row. A run that yields no text
+  still clears the old chunks and keeps the row, so the document's id is stable.
 - `UNIQUE (document_id, chunking_strategy, chunk_index)` on `chunks` — chunks are
   numbered per strategy, which is what lets several strategies live under one
   document at once and get deleted in bulk by strategy.
