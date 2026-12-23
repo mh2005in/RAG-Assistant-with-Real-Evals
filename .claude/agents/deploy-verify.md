@@ -40,7 +40,17 @@ their fixed container names (from `docker-compose.yml`):
 1. **Sanity-check config first (fast fail).** `docker compose config --quiet`. If
    it errors, report the config error and stop — no point building.
 
-2. **Build and start.** `docker compose up -d --build`. The **first** run pulls the
+2. **Build and start.** In a worktree, point Compose at the root checkout's `.env`
+   first. `.env` is gitignored, so a worktree has none, and starting without it
+   recreates the shared containers with the defaults (Ollama moves from GPU to CPU,
+   for one). Set this in every shell that runs `docker compose`:
+
+   ```bash
+   ROOT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+   [ -f "$ROOT/.env" ] && export COMPOSE_ENV_FILES="$ROOT/.env"
+   ```
+
+   Then run `docker compose up -d --build`. The **first** run pulls the
    base image, runs `uv sync`, and downloads the Ollama models (`gemma2:2b` ~1.6 GB
    and `nomic-embed-text` ~274 MB), so allow several minutes — use a long Bash
    timeout (e.g. 600000 ms). Later runs are much faster (layer cache + persisted
@@ -94,9 +104,9 @@ their fixed container names (from `docker-compose.yml`):
 
 7. **Only on a clean PASS**, signal it for the cleanup hook by writing the marker
    file from the repo root: `printf 'pass\n' > .claude/.deploy-verify-pass`. The
-   `SubagentStop` hook keys off this file to remove build/verify leftovers (see
-   `.claude/hooks/deploy-verify-cleanup.sh`). **Do not write it on FAIL** — a
-   failed deploy must leave caches and images in place for debugging.
+   `SubagentStop` hook keys off this file to remove this project's build/verify
+   leftovers (see `.claude/hooks/deploy-verify-cleanup.sh`). **Do not write it on
+   FAIL** — a failed deploy must leave caches and images in place for debugging.
 
 ## Teardown
 

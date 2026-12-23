@@ -8,13 +8,15 @@
 # the marker. It must never fail the turn, so every step is best-effort and the
 # script always exits 0.
 #
-# Configured as a SubagentStop hook in .claude/settings.json. Runs with cwd at
-# the repo root; the hook payload (JSON) arrives on stdin.
+# It touches this project only. Docker's build cache is machine-wide and cannot be
+# filtered by project, so it is left alone: clearing it would slow every other
+# project's builds, and the next verify here. The session scratchpad is left alone
+# too, because the session that asked for the verify is still using it.
+#
+# Configured as a SubagentStop hook in .claude/settings.json.
 
-# Read the payload before anything else consumes stdin.
-payload="$(cat 2>/dev/null || true)"
-
-project_dir="$(pwd)"
+project_dir="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+[ -n "$project_dir" ] || exit 0
 marker="$project_dir/.claude/.deploy-verify-pass"
 
 # --- Gate: only clean up after a clean deploy-verify pass ---
@@ -27,32 +29,17 @@ find "$project_dir" \
              -o -name .ruff_cache \) -print 2>/dev/null \
   | while IFS= read -r d; do rm -rf "$d" 2>/dev/null || true; done
 
-# --- 2. Dangling Docker images + build cache from the verify build ---
-# Only dangling/untagged resources -- never named volumes (pgdata/ollama) or the
-# tagged app image, and never the running stack.
+# --- 2. This project's dangling Docker images from the verify build ---
+# Only untagged images Compose built for this project (the name pinned in
+# docker-compose.yml) -- never named volumes (pgdata/ollama), the tagged images, the
+# running stack, or another project's images.
 if command -v docker >/dev/null 2>&1; then
-  docker image prune -f >/dev/null 2>&1 || true
-  docker builder prune -f >/dev/null 2>&1 || true
+  docker image prune -f \
+    --filter "label=com.docker.compose.project=rag-assistant-with-real-evals" \
+    >/dev/null 2>&1 || true
 fi
 
-# --- 3. Session scratchpad (best-effort, heavily guarded) ---
-# Rebuild the scratchpad path from the session id (stdin) and the project slug,
-# then empty it. Guard hard so a bad match can never delete anything unexpected.
-sid="$(printf '%s' "$payload" \
-  | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-if [ -n "$sid" ] && [ -n "$LOCALAPPDATA" ]; then
-  base="$(cygpath -u "$LOCALAPPDATA" 2>/dev/null || printf '%s' "$LOCALAPPDATA")"
-  winpath="$(cygpath -w "$project_dir" 2>/dev/null || printf '%s' "$project_dir")"
-  slug="$(printf '%s' "$winpath" | sed 's#[:\\/]#-#g')"
-  scratch="$base/Temp/claude/$slug/$sid/scratchpad"
-  case "$scratch" in
-    */claude/*/scratchpad)
-      [ -d "$scratch" ] && find "$scratch" -mindepth 1 -delete 2>/dev/null || true
-      ;;
-  esac
-fi
-
-# --- 4. Stray leftover empty dirs (git can't track these; safe to prune) ---
+# --- 3. Stray leftover empty dirs (git can't track these; safe to prune) ---
 find "$project_dir" \
   \( -path '*/.git' -o -path '*/.venv' -o -path '*/.claude' -o -name node_modules \) -prune -o \
   -type d -empty -print 2>/dev/null \

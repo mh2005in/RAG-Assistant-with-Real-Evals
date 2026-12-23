@@ -34,11 +34,14 @@ For each requirement in scope (one ID, a stage, or the whole register):
    what the criterion describes. A test file named after a feature is not proof
    the feature meets its criterion. Look for the specific assertion.
 
-3. **Apply the eval rule.** For a pipeline-stage requirement — prefix `EXT`,
-   `CHK`, `EMB`, `STO`, `RET`, `GEN` — code plus tests is **not** enough. There
+3. **Apply the eval rule.** When a pipeline-stage requirement — prefix `EXT`,
+   `CHK`, `EMB`, `STO`, `RET`, `GEN` — makes a **quality** claim (how well a strategy
+   performs, how grounded an answer is), code plus tests is **not** enough. There
    must be a real eval under `backend/evals/` with a committed result artifact in
    `backend/evals/results/`, and the eval that produces it must still exist. If
-   there is no eval, the correct status is `Partial`, whatever the row says.
+   there is no eval, the correct status is `Partial`, whatever the row says. A
+   functional contract in the same stage (a status code, a response field, a schema
+   constraint) is proven by tests; don't demote it for having no eval.
 
 4. **Test the criterion, not the intent.** Requirements are worded as observable
    conditions. Check the condition literally. If the criterion says a malformed

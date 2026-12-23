@@ -51,9 +51,10 @@ Apply the rules strictly:
 
 - **`Done`** needs evidence that exists and demonstrably meets the acceptance
   criterion. A path that no longer exists demotes the requirement immediately.
-- **Pipeline stages** (`EXT`/`CHK`/`EMB`/`STO`/`RET`/`GEN`) additionally need a
-  real eval with a committed result artifact. Code plus tests is **not** enough —
-  that's `Partial`.
+- **Quality claims** about a pipeline stage (`EXT`/`CHK`/`EMB`/`STO`/`RET`/`GEN`)
+  additionally need a real eval with a committed result artifact. Code plus tests is
+  **not** enough — that's `Partial`. A functional contract in the same stage is
+  proven by tests.
 - **`Partial`** must name the specific gap. "Mostly working" is not a gap.
 - **`Proposed`** means blocked on a decision. Name the decision and say it's
   outstanding.

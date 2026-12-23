@@ -65,7 +65,7 @@ The rule: **describe the system, not the source tree.**
 
 | Weak | Strong |
 | --- | --- |
-| "Refactored `file_processing.py`" | "Decoupled evaluation from chunking, so a document can be re-scored with a new question set without re-chunking" |
+| "Refactored `file_processing.py`" | "Decoupled evaluation from chunking, so a document can be uploaded before there are any questions to score it with" |
 | "Added `structural.py`" | "Structural chunking breaks on the markers a document already carries, so it needs no embeddings; a document with no markers falls back to paragraphs" |
 | "Updated the model config" | "Generation defaults to `gemma2:2b` (~1.6 GB), comfortable on CPU-only hardware; `gpt-oss:20b` remains a one-variable swap" |
 
