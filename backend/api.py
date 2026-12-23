@@ -139,6 +139,9 @@ async def process(
 
     A file whose type cannot be identified is reported as ``unknown`` and not
     stored; one that is corrupt, or not really the type it claims, is a 422.
+
+    Processing a document again replaces its chunks. If the new run finds no text,
+    the old chunks are still removed and ``document_id`` is null.
     """
     fixed_request = (
         FixedSizeChunkingRequest(chunk_size=chunk_size)

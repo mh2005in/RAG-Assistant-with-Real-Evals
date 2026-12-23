@@ -228,6 +228,10 @@ class FileProcessing:
         A file whose type cannot be identified is reported as
         :attr:`DocType.unknown` and nothing is stored.
 
+        Processing a document again replaces its chunks, even with nothing: a run
+        that finds no text (a scan, or every page excluded) stores no chunks and
+        still clears the old ones. A file of unknown type changes nothing.
+
         ``fixed_size`` tunes the fixed-size candidate (defaulting to
         ``_DEFAULT_CHUNK_SIZE`` words) and ``structural`` the structural one (its
         heading patterns and size bounds); both fall back to their defaults.
@@ -273,6 +277,12 @@ class FileProcessing:
             strategies.append(
                 StoredStrategy(strategy=strategy.value, chunk_count=chunk_count)
             )
+
+        if storage is not None and document_id is None:
+            # No strategy found any text, so no first chunk cleared the previous
+            # run's. Left in place they would stay retrievable, including text the
+            # caller has just excluded.
+            storage.delete_document_chunks(name, access_role)
 
         # The response reports what was stored; the chunks themselves are read
         # back through /retrieve, and scored through /evaluate.

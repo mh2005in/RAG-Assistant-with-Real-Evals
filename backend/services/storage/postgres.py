@@ -37,6 +37,14 @@ _SELECT_DOCUMENT_ID = "SELECT id FROM documents WHERE name = %s AND access_role 
 # Re-processing replaces a document's chunks outright, so a stale strategy or an
 # older chunk_size cannot linger alongside the new ones.
 _DELETE_DOCUMENT_CHUNKS = "DELETE FROM chunks WHERE document_id = %s"
+# The same clear, for a run that stored nothing and so never learned the id.
+_DELETE_NAMED_DOCUMENT_CHUNKS = """
+    DELETE FROM chunks c
+    USING documents d
+    WHERE d.id = c.document_id
+      AND d.name = %s
+      AND d.access_role = %s
+"""
 _INSERT_CHUNK = """
     INSERT INTO chunks (
         document_id, chunking_strategy, chunk_index, page_number, page_char_count,
@@ -156,6 +164,19 @@ class PostgresStorage:
             cur.execute(_DELETE_DOCUMENT_CHUNKS, (document_id,))
 
         return document_id
+
+    def delete_document_chunks(self, name: str, access_role: str) -> int:
+        """Clear a document's chunks when a new run has none to replace them with.
+
+        :meth:`create_document` clears them on the way to storing new ones, but it
+        also creates the row, which a document that yields no text should not get.
+        Returns how many chunk rows were removed: 0 when the document was never
+        stored. An existing ``documents`` row is kept, so processing the document
+        again later reuses its id.
+        """
+        with self._conn.transaction(), self._conn.cursor() as cur:
+            cur.execute(_DELETE_NAMED_DOCUMENT_CHUNKS, (name, access_role))
+            return cur.rowcount
 
     def insert_chunk(
         self,

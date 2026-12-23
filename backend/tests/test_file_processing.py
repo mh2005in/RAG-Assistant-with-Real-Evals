@@ -317,7 +317,45 @@ class TestProcess:
         assert response.strategies == []
         storage.create_document.assert_not_called()
         storage.insert_chunk.assert_not_called()
+        storage.delete_document_chunks.assert_not_called()
         storage.delete_chunks_except.assert_not_called()
+
+    def test_a_rerun_that_yields_no_text_clears_the_old_chunks(
+        self, make_pdf: Callable[[list[str]], bytes]
+    ) -> None:
+        # Excluding every page leaves nothing to chunk, so no first chunk arrives
+        # to trigger the clear in create_document. Without a clear of its own, text
+        # the caller has just excluded would stay retrievable.
+        storage = _fake_storage()
+
+        response = service.process(
+            make_pdf(["Alpha beta gamma.", "Delta epsilon zeta."]),
+            "report.pdf",
+            "analyst",
+            page_exclusion=PageExclusion(exclude_pages=[1, 2]),
+            storage=storage,
+        )
+
+        storage.delete_document_chunks.assert_called_once_with("report.pdf", "analyst")
+        # Nothing was stored, so no row is created and none is reported.
+        storage.create_document.assert_not_called()
+        storage.insert_chunk.assert_not_called()
+        assert response.document_id is None
+        assert {s.chunk_count for s in response.strategies} == {0}
+
+    def test_a_run_that_stores_chunks_clears_only_through_create_document(
+        self, make_pdf: Callable[[list[str]], bytes]
+    ) -> None:
+        # The no-text clear must never follow a successful store: it would delete
+        # the chunks that were just written.
+        storage = _fake_storage()
+
+        service.process(
+            make_pdf(["Alpha beta gamma."]), "report.pdf", "analyst", storage=storage
+        )
+
+        storage.create_document.assert_called_once_with("report.pdf", "analyst")
+        storage.delete_document_chunks.assert_not_called()
 
     @pytest.mark.parametrize(
         ("doc_type", "content", "filename"),

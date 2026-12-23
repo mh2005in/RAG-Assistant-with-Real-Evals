@@ -177,7 +177,10 @@ page 1 is all there is: excluding it excludes the whole document.
 **No `strategy` field.** Every implemented strategy chunks the document and all of
 their chunks are stored against one `documents` row — none is scored or dropped
 here. Re-processing the same document (same `name` + `access_role`) reuses that
-row and replaces its chunks, so the table never accumulates duplicates.
+row and replaces its chunks, so the table never accumulates duplicates. That holds
+even when the new run finds no text (a scan, or every page excluded): it stores
+nothing, returns `document_id: null`, and still removes the old chunks. A file whose
+type cannot be identified, or that cannot be read, leaves them alone.
 
 The response reports **what was stored** — the strategies and their chunk counts —
 not the chunks themselves. Read the stored chunks back through `/retrieve`, and
